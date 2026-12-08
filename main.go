@@ -62,7 +62,7 @@ const (
 
 var cdpurl = CdpUrlDefault
 
-func run(_ context.Context, args []string, _, stderr io.Writer) error {
+func run(ctx context.Context, args []string, _, stderr io.Writer) error {
 	// declare runtime flag parameters.
 	flags := flag.NewFlagSet(args[0], flag.ExitOnError)
 	flags.SetOutput(stderr)
@@ -75,6 +75,7 @@ func run(_ context.Context, args []string, _, stderr io.Writer) error {
 		noid      = flags.Bool("no-id", false, "filter out message's ids, --filter must be set")
 		timestamp = flags.Bool("timestamp", false, "add timestamp info to messages")
 		connid    = flags.Bool("connid", false, "add client connid info to messages")
+		auto      = flags.Bool("auto", false, "get the ws url from the server's /json/version")
 		addr      = flags.String("addr", env("CDP_ADDRESS", AddressDefault), "api address listen to, used only when daemon is true")
 	)
 
@@ -129,7 +130,16 @@ func run(_ context.Context, args []string, _, stderr io.Writer) error {
 		return err
 	}
 
-	wsh := ws(cdpurl, logf)
+	wsurl := cdpurl
+	if *auto {
+		wsurl, err = fetchWSURL(ctx, cdpurl)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "cdp url found: %s\n", wsurl)
+	}
+
+	wsh := ws(wsurl, logf)
 
 	fmt.Fprintf(os.Stderr, "ws server listening on ws://%s\n", *addr)
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -212,6 +222,50 @@ func httpProxy(cdpurl string) (*httputil.ReverseProxy, error) {
 			return nil
 		},
 	}, nil
+}
+
+// fetchWSURL requests /json/version on the CDP server and returns the
+// webSocketDebuggerUrl value.
+func fetchWSURL(ctx context.Context, cdpurl string) (string, error) {
+	u, err := url.Parse(cdpurl)
+	if err != nil {
+		return "", fmt.Errorf("parse cdp url: %w", err)
+	}
+
+	target := &url.URL{Scheme: "http", Host: u.Host, Path: "/json/version"}
+	if u.Scheme == "wss" || u.Scheme == "https" {
+		target.Scheme = "https"
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return "", fmt.Errorf("new request: %w", err)
+	}
+
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("fetch ws url: %w", err)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("get %s: unexpected status %d", target, res.StatusCode)
+	}
+
+	var v struct {
+		WebSocketDebuggerUrl string `json:"webSocketDebuggerUrl"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&v); err != nil {
+		return "", fmt.Errorf("decode %s: %w", target, err)
+	}
+	if v.WebSocketDebuggerUrl == "" {
+		return "", fmt.Errorf("get %s: no webSocketDebuggerUrl", target)
+	}
+
+	return v.WebSocketDebuggerUrl, nil
 }
 
 type LogFunc = func(source, connid string, data []byte)

@@ -76,6 +76,7 @@ func run(ctx context.Context, args []string, _, stderr io.Writer) error {
 		timestamp = flags.Bool("timestamp", false, "add timestamp info to messages")
 		connid    = flags.Bool("connid", false, "add client connid info to messages")
 		auto      = flags.Bool("auto", false, "get the ws url from the server's /json/version")
+		webdriver = flags.Bool("webdriver", false, "proxy a WebDriver server and log BiDi websocket messages, incompatible with --auto")
 		addr      = flags.String("addr", env("CDP_ADDRESS", AddressDefault), "api address listen to, used only when daemon is true")
 	)
 
@@ -125,18 +126,31 @@ func run(ctx context.Context, args []string, _, stderr io.Writer) error {
 		cdpurl = args[0]
 	}
 
+	if *auto && *webdriver {
+		return fmt.Errorf("--auto and --webdriver are incompatible")
+	}
+
 	httpproxy, err := httpProxy(cdpurl)
 	if err != nil {
 		return err
 	}
 
-	wsurl := cdpurl
-	if *auto {
-		wsurl, err = fetchWSURL(ctx, cdpurl)
+	var wsurl func(r *http.Request) string
+	switch {
+	case *webdriver:
+		wsurl, err = webdriverWSURL(cdpurl)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "cdp url found: %s\n", wsurl)
+	case *auto:
+		u, err := fetchWSURL(ctx, cdpurl)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "cdp url found: %s\n", u)
+		wsurl = func(*http.Request) string { return u }
+	default:
+		wsurl = func(*http.Request) string { return cdpurl }
 	}
 
 	wsh := ws(wsurl, logf)
@@ -153,7 +167,26 @@ func run(ctx context.Context, args []string, _, stderr io.Writer) error {
 	return http.ListenAndServe(*addr, nil)
 }
 
-func ws(cdpurl string, logf LogFunc) http.HandlerFunc {
+// webdriverWSURL returns a func which builds the server ws url from the
+// client request. The client path is kept, because BiDi connections use the
+// session path, like /session/<id>.
+func webdriverWSURL(serverurl string) (func(r *http.Request) string, error) {
+	u, err := url.Parse(serverurl)
+	if err != nil {
+		return nil, fmt.Errorf("parse server url: %w", err)
+	}
+
+	scheme := "ws"
+	if u.Scheme == "wss" || u.Scheme == "https" {
+		scheme = "wss"
+	}
+
+	return func(r *http.Request) string {
+		return (&url.URL{Scheme: scheme, Host: u.Host}).String() + r.URL.RequestURI()
+	}, nil
+}
+
+func ws(wsurl func(r *http.Request) string, logf LogFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Write(os.Stderr)
 		ws, err := upgrader.Upgrade(w, r, nil)
@@ -163,7 +196,7 @@ func ws(cdpurl string, logf LogFunc) http.HandlerFunc {
 		}
 		defer ws.Close()
 
-		if err := proxy(r.Context(), cdpurl, ws, logf); err != nil {
+		if err := proxy(r.Context(), wsurl(r), ws, logf); err != nil {
 			slog.Error("proxy", slog.Any("err", err))
 			return
 		}

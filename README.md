@@ -86,3 +86,25 @@ server and uses the returned `webSocketDebuggerUrl`.
 ```
 $ ./cdpproxy --auto ws://127.0.0.1:9223
 ```
+
+### Usage with WebDriver
+
+With the `--webdriver` option, cdpproxy proxies all WebDriver HTTP requests to
+the server. It doesn't do anything specific to CDP. The `webSocketUrl` returned
+when a session is created points to cdpproxy, so it logs the messages of
+WebDriver BiDi websocket connections.
+`--webdriver` can't be used with `--auto`.
+
+Start Lightpanda browser with WebDriver.
+```
+$ ./lightpanda serve --port 9223
+```
+
+Start cdpproxy and point your WebDriver client to `http://127.0.0.1:9222`.
+```
+$ ./cdpproxy --webdriver ws://127.0.0.1:9223
+> {"id":1,"method":"session.status","params":{}}
+< {"type":"success","id":1,"result":{"ready":false,"message":"session already started"}}
+> {"id":2,"method":"browsingContext.getTree","params":{}}
+< {"type":"success","id":2,"result":{"contexts":[]}}
+```

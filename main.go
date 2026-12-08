@@ -15,6 +15,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"encoding/json"
@@ -23,7 +24,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -120,8 +124,21 @@ func run(_ context.Context, args []string, _, stderr io.Writer) error {
 		cdpurl = args[0]
 	}
 
+	httpproxy, err := httpProxy(cdpurl)
+	if err != nil {
+		return err
+	}
+
+	wsh := ws(cdpurl, logf)
+
 	fmt.Fprintf(os.Stderr, "ws server listening on ws://%s\n", *addr)
-	http.HandleFunc("/", ws(cdpurl, logf))
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if websocket.IsWebSocketUpgrade(r) {
+			wsh(w, r)
+			return
+		}
+		httpproxy.ServeHTTP(w, r)
+	})
 
 	return http.ListenAndServe(*addr, nil)
 }
@@ -141,6 +158,60 @@ func ws(cdpurl string, logf LogFunc) http.HandlerFunc {
 			return
 		}
 	}
+}
+
+// httpProxy returns a reverse proxy which forwards plain HTTP requests (like
+// /json/version) to the CDP server.
+// The CDP server host is replaced by the proxy host in JSON responses, so
+// clients connect to the proxy when they use webSocketDebuggerUrl.
+func httpProxy(cdpurl string) (*httputil.ReverseProxy, error) {
+	u, err := url.Parse(cdpurl)
+	if err != nil {
+		return nil, fmt.Errorf("parse cdp url: %w", err)
+	}
+
+	target := &url.URL{Scheme: "http", Host: u.Host}
+	if u.Scheme == "wss" || u.Scheme == "https" {
+		target.Scheme = "https"
+	}
+
+	return &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			// Sets X-Forwarded-Host with the proxy host used by the client.
+			r.SetXForwarded()
+			// Keep the CDP server host: Chrome rejects other hosts.
+			r.Out.Host = target.Host
+			// Ask for a plain body, so we can rewrite it.
+			r.Out.Header.Del("Accept-Encoding")
+		},
+		ModifyResponse: func(res *http.Response) error {
+			req := res.Request
+			slog.Info("http", slog.String("method", req.Method), slog.String("path", req.URL.RequestURI()), slog.Int("status", res.StatusCode))
+
+			if res.Header.Get("Content-Encoding") != "" {
+				return nil
+			}
+			if !strings.Contains(res.Header.Get("Content-Type"), "json") {
+				return nil
+			}
+
+			body, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil {
+				return err
+			}
+
+			if host := res.Request.Header.Get("X-Forwarded-Host"); host != "" {
+				body = bytes.ReplaceAll(body, []byte(target.Host), []byte(host))
+			}
+
+			res.Body = io.NopCloser(bytes.NewReader(body))
+			res.ContentLength = int64(len(body))
+			res.Header.Set("Content-Length", strconv.Itoa(len(body)))
+			return nil
+		},
+	}, nil
 }
 
 type LogFunc = func(source, connid string, data []byte)

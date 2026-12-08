@@ -1,0 +1,9 @@
+version: "2"
+
+linters:
+  exclusions:
+    rules:
+      # Don't check errors returned by fmt.* and Close().
+      - linters:
+          - errcheck
+        text: "Error return value of `(fmt\\.[^`]+|[^`]+\\.Close)` is not checked"

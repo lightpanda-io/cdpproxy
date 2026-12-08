@@ -188,7 +188,7 @@ func webdriverWSURL(serverurl string) (func(r *http.Request) string, error) {
 
 func ws(wsurl func(r *http.Request) string, logf LogFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Write(os.Stderr)
+		_ = r.Header.Write(os.Stderr)
 		ws, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			slog.Error("ws upgrade", slog.Any("err", err))
@@ -315,7 +315,7 @@ type logFuncOpt = struct {
 }
 
 func logFunc(opt logFuncOpt) LogFunc {
-	if opt.Filter == false {
+	if !opt.Filter {
 		// no filter
 		return func(source, connid string, data []byte) {
 			switch source {
@@ -353,7 +353,7 @@ func logFunc(opt logFuncOpt) LogFunc {
 		if opt.Timestamp {
 			fmt.Printf("%v ", time.Now())
 		}
-		fmt.Printf(string(data))
+		fmt.Print(string(data))
 	}
 }
 
@@ -462,10 +462,8 @@ func proxy(ctx context.Context, cdpurl string, ws *websocket.Conn, logf LogFunc)
 		}
 	}()
 
-	select {
-	case <-ctx.Done():
-		return nil
-	}
+	<-ctx.Done()
+	return nil
 }
 
 // env returns the env value corresponding to the key or the default string.

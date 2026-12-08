@@ -80,3 +80,9 @@ $ ./cdpproxy ws://127.0.0.1:9223/devtools/browser/696603b7-6ac7-4f0a-99ad-cd356c
 > {"method":"Target.setDiscoverTargets","params":{"discover":true,"filter":[{}]},"id":3}
 < {"id":3,"result":{}}
 ```
+
+You can also use the `--auto` option. cdpproxy requests `/json/version` on the
+server and uses the returned `webSocketDebuggerUrl`.
+```
+$ ./cdpproxy --auto ws://127.0.0.1:9223
+```
